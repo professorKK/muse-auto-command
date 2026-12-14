@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const defaults = {
-  options: null, repliesExpanded: false, avoidRepeat: true, lastSubmitted: '',
+  retryCount: 0, issueAt: 0, lastIssue: '', options: null, repliesExpanded: false, avoidRepeat: true, lastSubmitted: '',
   interval: 120, text: '抖音自动回复', running: false, lastAt: 0, nextAt: 0, lastResult: '--',
   random: true, keepAlive: true, activate: false, warning: false
 };
@@ -48,7 +48,7 @@ function render() {
   $('lastSubmitted').textContent = state.lastSubmitted || '--';
   $('lastSubmitted').title = state.lastSubmitted || '';
   $('lastResult').textContent = state.lastResult || '--';
-  $('lastResult').title = state.lastResult || '';
+  $('lastResult').title = state.issueAt ? '最近异常 ' + fmt(state.issueAt) + ' · ' + state.lastIssue : state.lastResult;
   $('nextAt').textContent = state.running ? fmt(state.nextAt) : '--';
   $('start').disabled = state.running || !$('configError').hidden;
   $('start').hidden = state.running;
@@ -64,6 +64,10 @@ function render() {
     return;
   }
   const remain = Math.max(0, state.nextAt - Date.now());
+  if (state.retryCount && remain) {
+    $('status').textContent = '等待恢复 · ' + Math.ceil(remain / 1000) + ' 秒后重试';
+    return;
+  }
   if (!remain) {
     $('status').textContent = state.nextAt && Date.now() - state.nextAt > 15000
       ? '运行延迟，请检查 Muse 页面' : '正在检查发送状态…';

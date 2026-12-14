@@ -1,7 +1,7 @@
 importScripts('keepalive.js');
 
 const museUrl = 'https://muse.ai/*';
-const runKeys = ['running', 'runId', 'tabId', 'activate', 'interval', 'options', 'random', 'avoidRepeat', 'lastSubmitted'];
+const runKeys = ['running', 'runId', 'tabId', 'activate', 'interval', 'options', 'random', 'avoidRepeat', 'lastSubmitted', 'target', 'attempt', 'nextAt', 'retryCount'];
 let commands = Promise.resolve();
 
 // 串行处理开始、停止和页面回报，防止旧任务覆盖新任务。
@@ -14,8 +14,11 @@ function enqueue(work) {
 async function finish(reason, warning = false) {
   const { tabId, runId } = await chrome.storage.local.get(runKeys);
   await chrome.storage.local.set({
-    running: false, tabId: null, runId: null, nextAt: 0, lastResult: reason, warning
+    attempt: null, target: null, running: false, tabId: null, runId: null, nextAt: 0, lastResult: reason, warning
   });
+  clearTimeout(timer);
+  await chrome.alarms.clear(alarmName);
+  await chrome.storage.session.remove('activeRun');
   if (tabId != null) {
     chrome.tabs.sendMessage(tabId, { type: 'stopTimer', runId }).catch(() => {});
   }
@@ -61,68 +64,137 @@ async function start(msg) {
 
   const runId = crypto.randomUUID();
   try {
-    const ping = () => chrome.tabs.sendMessage(tab.id, { type: 'ping' });
-    const response = await ping().catch(async () => {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
-      return ping();
-    });
-    if (!response?.ok) return finish('请先打开 Muse 会话，确认能看到输入框', true);
+    const page = await contact(tab.id, { type: 'ping' });
+    if (!page?.ok || page.target?.url !== tab.url) return finish('请先打开 Muse 会话，确认能看到输入框', true);
     await chrome.action.setBadgeText({ text: '' });
-    await chrome.storage.local.set({
-      ...cfg, running: true, tabId: tab.id, runId, lastAt: 0, nextAt: 0,
-      lastResult: '准备发送', warning: false
+    await chrome.storage.session.set({ activeRun: runId });
+    await saveAndArm({
+      ...cfg, running: true, tabId: tab.id, runId, target: page.target, attempt: null,
+      lastAt: 0, nextAt: Date.now(), retryCount: 0, lastResult: '准备发送', warning: false
     });
-    const reply = await chrome.tabs.sendMessage(tab.id, { type: 'startTimer', runId });
-    if (!reply?.ok) throw new Error('无法启动计时');
   } catch {
     await finish('无法连接 Muse 页面，请刷新后重新开始', true);
   }
+}
+
+const alarmName = 'muse-send';
+const uncertain = '提交结果不明，请核对会话，未重发';
+let timer;
+const stateOfRun = () => chrome.storage.local.get(runKeys);
+
+async function contact(id, message) {
+  try {
+    const page = await chrome.tabs.sendMessage(id, { type: 'ping' });
+    if (message.type === 'ping') return page;
+  } catch {
+    await chrome.scripting.executeScript({ target: { tabId: id }, files: ['content.js'] });
+  }
+  return chrome.tabs.sendMessage(id, message);
+}
+
+// 短计时器提高精度。后台被回收后，闹钟重新读取持久化的到期时间。
+async function arm(at) {
+  clearTimeout(timer);
+  const delay = Math.max(0, at - Date.now());
+  timer = setTimeout(() => enqueue(() => wake()), Math.min(delay, 2147483647));
+  const when = Math.max(at, Date.now() + 30000);
+  const alarm = await chrome.alarms.get(alarmName);
+  if (!alarm || alarm.scheduledTime > when || alarm.scheduledTime < at || alarm.scheduledTime <= Date.now()) {
+    await chrome.alarms.create(alarmName, { when });
+  }
+}
+
+async function saveAndArm(changes) {
+  await chrome.storage.local.set(changes);
+  await arm(changes.attempt?.deadline ?? changes.nextAt);
+}
+
+async function retry(state, reason) {
+  const count = state.retryCount || 0;
+  const delay = [3, 5, 10, 30][Math.min(count, 3)];
+  await saveAndArm({ attempt: null, retryCount: count + 1, nextAt: Date.now() + delay * 1000,
+    lastResult: reason, lastIssue: reason, issueAt: Date.now() });
+}
+
+async function wake(id, ready = false) {
+  const state = await stateOfRun();
+  if (!state.running || (id != null && id !== state.tabId)) return;
+  if (!state.target || (await chrome.storage.session.get('activeRun')).activeRun !== state.runId)
+    return finish('浏览器或扩展已重启，请确认会话', true);
+  const attempt = state.attempt;
+  if (attempt) {
+    if (attempt.deadline > Date.now()) return arm(attempt.deadline);
+    if (attempt.committing) return finish(uncertain, true);
+    return retry(state, '页面响应超时，正在重连');
+  }
+  if (state.nextAt > Date.now() && !(ready && state.retryCount)) return arm(state.nextAt);
+  const cfg = config(state);
+  const error = validationError(cfg);
+  if (error) return finish(error, true);
+  const tab = await chrome.tabs.get(state.tabId).catch(() => null);
+  if (!tab) return finish('目标标签页已关闭', true);
+  if (!tab.discarded && tab.status === 'loading') return retry(state, '页面加载中，等待恢复');
+  if (tab.url !== state.target.url) return finish('会话地址已改变，请确认会话', true);
+  if (cfg.activate && !tab.active) await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (tab.discarded || tab.frozen) {
+    if (tab.discarded) await chrome.tabs.reload(tab.id).catch(() => {});
+    return retry(state, '等待标签页唤醒');
+  }
+  const now = Date.now();
+  const round = { id: crypto.randomUUID(), deadline: now + 30000, text: chooseText(cfg, state.lastSubmitted),
+    delay: (cfg.interval + (cfg.random ? 1 + Math.random() * 4 : 0)) * 1000 };
+  await saveAndArm({ attempt: round, lastAt: now, lastResult: '正在检查发送状态' });
+  // 不占用命令队列，允许停止指令和点击前的授权请求进入。
+  contact(tab.id, { type: 'sendOnce', runId: state.runId, roundId: round.id,
+    target: state.target, text: round.text }).catch(() => null)
+    .then(report => enqueue(() => complete(round.id, report)));
+}
+
+async function complete(id, report) {
+  const state = await stateOfRun();
+  const round = state.attempt;
+  if (!state.running || round?.id !== id) return;
+  if (report?.halt) return finish(report.halt, true);
+  if (!round.committing) return retry(state, report?.retry || '正在重新连接页面');
+  if (!report?.submitted) return finish(uncertain, true);
+  await saveAndArm({ attempt: null, retryCount: 0, lastSubmitted: round.text,
+    lastResult: '已提交，送达以 Muse 为准', nextAt: Math.max(round.clickedAt + round.delay, Date.now() + 1000) });
 }
 
 async function handle(msg, sender) {
   if (msg.type === 'start') return start(msg);
   if (msg.type === 'stop') return finish('已停止');
   if (msg.type === 'updateCfg') return chrome.storage.local.set(config(msg));
-
-  const state = await chrome.storage.local.get(runKeys);
-  if (!state.running || msg.runId !== state.runId || sender.tab?.id !== state.tabId) return null;
-  if (msg.type === 'prepare') {
-    const cfg = config(state);
-    const error = validationError(cfg);
-    if (error) return { error };
-    if (state.activate && !sender.tab.active) await chrome.tabs.update(state.tabId, { active: true });
-    return { interval: cfg.interval, random: cfg.random, text: chooseText(cfg, state.lastSubmitted) };
-  }
+  if (msg.type === 'ready') return wake(sender.tab.id, true);
+  const state = await stateOfRun();
+  if (!state.running || msg.runId !== state.runId || sender.tab?.id !== state.tabId) return false;
   if (msg.type === 'halt') return finish(msg.reason, true);
-  if (msg.type === 'tickReport') {
-    const report = { lastAt: msg.lastAt, nextAt: msg.nextAt, lastResult: msg.result };
-    if (msg.submittedText) report.lastSubmitted = msg.submittedText;
-    await chrome.storage.local.set(report);
-    return true;
+  const round = state.attempt;
+  if (!round || round.id !== msg.roundId || round.committing || Date.now() >= round.deadline) return false;
+  if (msg.type === 'commit') {
+    // 先持久化再允许点击。此后即使页面消失，也不能重试该轮。
+    await chrome.storage.local.set({ attempt: { ...round, committing: true, clickedAt: Date.now() } });
   }
+  return true;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-  if (!['start', 'stop', 'updateCfg', 'prepare', 'halt', 'tickReport'].includes(msg.type)) return;
+  if (!['start', 'stop', 'updateCfg', 'ready', 'prepare', 'commit', 'halt'].includes(msg.type)) return;
   enqueue(() => handle(msg, sender)).then(value => respond(value ?? null), () => respond(null));
   return true;
 });
 
-function checkPage(id) {
-  enqueue(async () => {
-    const state = await chrome.storage.local.get(runKeys);
-    if (state.running && (id == null || state.tabId === id)) {
-      await finish('页面已刷新或关闭，请确认会话后重新开始', true);
-    }
-  });
-}
-chrome.tabs.onRemoved.addListener(id => checkPage(id));
-chrome.tabs.onUpdated.addListener((id, info) => {
-  if (info.status === 'loading' || info.discarded) checkPage(id);
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === alarmName) enqueue(() => wake());
 });
-chrome.runtime.onInstalled.addListener(() => checkPage());
-chrome.runtime.onStartup.addListener(() => checkPage());
-
+chrome.tabs.onRemoved.addListener(id => enqueue(async () => {
+  const state = await stateOfRun();
+  if (state.running && state.tabId === id) await finish(state.attempt?.committing ? uncertain : '目标标签页已关闭', true);
+}));
+chrome.tabs.onUpdated.addListener((id, info) => {
+  if (info.status === 'complete' || info.frozen === false) enqueue(() => wake(id, true));
+});
+enqueue(() => wake());
 
 // Chrome 对标签页的防回收设置以 tabId 为单位。仅还原本插件改过的标签页。
 const ownershipKey = id => 'keepAliveTab:' + id;

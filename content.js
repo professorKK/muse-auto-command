@@ -69,7 +69,6 @@
 
   function cancel() {
     if (!current) return;
-    clearTimeout(current.timer);
     clearInterval(current.monitor);
     current = null;
   }
@@ -90,29 +89,47 @@
     return job === current;
   }
 
-  async function submit(job, cfg) {
-    if (!navigator.onLine) return '网络离线，跳过本轮';
-    if (busy()) return '上一轮还在执行，已跳过';
-    if (!cfg.text) return halt(job, '请填写发送文字');
-    const el = findInput();
-    if (!el) return '未找到输入框，稍后再试';
-    if (read(el)) return '输入框有草稿，已跳过';
+  // 优先使用页面暴露的会话标识。通用首页没有标识时只信任当前文档。
+  const documentKey = crypto.randomUUID();
+  function target() {
+    const node = findInput()?.closest('[data-conversation-id],[data-chat-id],[data-thread-id]');
+    const key = node?.dataset.conversationId || node?.dataset.chatId || node?.dataset.threadId;
+    const route = location.pathname + location.search + location.hash;
+    const specific = /\/(?:chats?|c|conversations?|threads?|sessions?)\/(?!new(?:[/?#]|$))[^/?#]+|[?&](?:chatId|conversationId|threadId|sessionId)=[^&#]+|\/[\w-]{12,}(?:[/?#]|$)/i.test(route);
+    return { url: location.href, key: key || (specific ? route : documentKey) };
+  }
 
+  function matches(job) {
+    const page = target();
+    return page.url === job.target.url && page.key === job.target.key;
+  }
+
+  async function submit(job) {
+    const ask = type => chrome.runtime.sendMessage({ type, runId: job.id, roundId: job.roundId });
+    if (!navigator.onLine) return { retry: '网络离线，等待恢复' };
+    if (location.href !== job.target.url) return { halt: '会话地址已改变，请核对' };
+    if (busy()) return { retry: '等待 Muse 回复完成' };
+    const el = findInput();
+    if (!el) return { retry: '等待输入框恢复' };
+    if (!matches(job)) return { halt: '无法确认原会话，请核对后重新开始' };
+    if (read(el)) return { halt: '输入框有草稿，请核对后重新开始' };
     wakeInput(el);
     await wait(1100);
-    if (!check(job)) return;
-    if (!navigator.onLine || busy()) return '网络离线或页面忙，已跳过';
-    if (!el.isConnected || !el.contains(document.activeElement) || read(el)) return '焦点或草稿已变，已跳过';
-    fill(el, cfg.text);
+    if (!check(job) || !await ask('prepare') || !check(job)) return;
+    if (!navigator.onLine || busy()) return { retry: '等待网络或页面恢复' };
+    if (!el.isConnected || !el.contains(document.activeElement)) return { retry: '等待输入框就绪' };
+    if (!matches(job) || read(el)) return { halt: '会话或草稿已变，请检查' };
+    fill(el, job.text);
     await wait(500);
-    if (!check(job)) return;
-    if (!el.isConnected || read(el) !== cfg.text || !el.contains(document.activeElement)) {
-      return halt(job, '输入框内容或焦点已变，请检查草稿');
-    }
-    if (!navigator.onLine || busy()) return halt(job, '网络离线或页面忙，未提交，请检查草稿');
+    const intact = () => check(job) && el.isConnected && el.contains(document.activeElement)
+      && read(el) === job.text && matches(job) && navigator.onLine && !busy();
+    if (!intact()) return { halt: '页面状态已变，请检查草稿' };
     const send = buttonMatching(/^(发送(?:消息|信息)?|send(?: message)?)(?:$|[\s(（])/i, el.closest('form') || document);
+    const disabled = () => send && (!send.isConnected || send.disabled || send.getAttribute('aria-disabled') === 'true');
+    for (let i = 0; disabled() && i < 10 && intact(); i++) await wait(500);
+    if (disabled() || !intact()) return { halt: '无法提交，请检查连接和草稿' };
+    if (!await ask('commit') || !intact() || disabled()) return;
     if (send) {
-      if (send.disabled || send.getAttribute('aria-disabled') === 'true') return halt(job, '发送按钮不可用，请检查连接和草稿');
       send.click();
     } else {
       for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -124,43 +141,25 @@
     await wait(2500);
     if (!check(job)) return;
     const input = findInput();
-    if (!navigator.onLine || (!busy() && (!input || read(input) === cfg.text))) {
+    if (!navigator.onLine || (!busy() && (!input || read(input) === job.text))) {
       return halt(job, '提交结果不明，请检查会话，未重发');
     }
-    return { result: '已提交，送达以 Muse 为准', submittedText: cfg.text };
-  }
-
-  async function tick(job) {
-    try {
-      if (!check(job)) return;
-      const cfg = await chrome.runtime.sendMessage({ type: 'prepare', runId: job.id });
-      if (job !== current) return;
-      if (!cfg) return halt(job, '无法连接插件后台，请刷新页面');
-      if (cfg.error) return halt(job, cfg.error);
-      const lastAt = Date.now();
-      const outcome = await submit(job, cfg);
-      if (!check(job)) return;
-      const report = typeof outcome === 'string' ? { result: outcome } : outcome;
-      const delay = (cfg.interval + (cfg.random ? 1 + Math.random() * 4 : 0)) * 1000;
-      const nextAt = Math.max(lastAt + delay, Date.now() + 1000);
-      const accepted = await chrome.runtime.sendMessage({ type: 'tickReport', runId: job.id, lastAt, nextAt, ...report });
-      if (job !== current) return;
-      if (!accepted) return cancel();
-      job.timer = setTimeout(() => tick(job), Math.max(0, nextAt - Date.now()));
-    } catch {
-      halt(job, '页面异常，请刷新并检查会话');
-    }
+    return { submitted: true };
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, respond) => {
-    if (msg.type === 'ping') respond({ ok: !!findInput() });
+    if (msg.type === 'ping') respond({ ok: !!findInput(), target: target() });
     if (msg.type === 'stopTimer' && current?.id === msg.runId) cancel();
-    if (msg.type === 'startTimer') {
-      cancel();
-      const job = current = { id: msg.runId, previous: notices() };
-      job.monitor = setInterval(() => check(job), 3000);
-      respond({ ok: true });
-      tick(job);
-    }
+    if (msg.type !== 'sendOnce') return;
+    if (current?.roundId === msg.roundId) return;
+    if (current?.id === msg.runId && !check(current)) return;
+    cancel();
+    const job = current = { ...msg, id: msg.runId, previous: notices() };
+    job.monitor = setInterval(() => check(job), 3000);
+    submit(job).then(result => respond(result ?? null), () => respond({ halt: '页面异常，请检查会话和草稿' }));
+    return true;
   });
+  const ready = () => chrome.runtime.sendMessage({ type: 'ready' }).catch(() => {});
+  window.addEventListener('online', ready);
+  ready();
 })();

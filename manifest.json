@@ -37,10 +37,11 @@
   "manifest_version": 3,
   "name": "Muse 自动下命令",
   "permissions": [
+    "alarms",
     "storage",
     "scripting",
     "tabs"
   ],
-  "version": "15.6",
+  "version": "15.7",
   "author": "kk <1018700038@qq.com>"
 }
