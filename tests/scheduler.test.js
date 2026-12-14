@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 function setup() {
   const state = {}, session = {}, sent = [];
-  const tab = { id: 1, url: 'https://muse.ai/chat/123', status: 'complete' };
+  const tab = { active: true, id: 1, url: 'https://muse.ai/chat/123', status: 'complete' };
   const event = { addListener() {} };
   const store = data => ({
     async get() { return structuredClone(data); },
@@ -36,14 +36,14 @@ function setup() {
     return vm.runInContext('({wake, handle, complete, drain: () => commands})', ctx);
   }
   const api = boot();
-  async function start() {
+  async function start(enhanced) {
     await api.drain();
-    await api.handle({ type: 'start', options: [{ enabled: true, text: 'test' }], interval: 180, random: true });
+    await api.handle({ type: 'start', enhanced, options: [{ enabled: true, text: 'test' }], interval: 180, random: true });
     await api.wake();
     await new Promise(resolve => setImmediate(resolve));
   }
   const commit = () => api.handle({ ...sent[0], type: 'commit' }, { tab });
-  return { state, session, tab, api, sent, start, boot, commit };
+  return { chrome, state, session, tab, api, sent, start, boot, commit };
 }
 
 test('refresh and worker restart preserve deadline, overdue wakes dispatch once', async () => {
@@ -100,4 +100,43 @@ test('changed address pauses before sending', async () => {
   await api.wake(1, true);
   assert.equal(state.running, false);
   assert.equal(sent.length, 1);
+});
+
+test('browser clicks stay scoped to the live document and always detach', async () => {
+  const { chrome, api, sent, tab, start, commit } = setup();
+  tab.active = true;
+  await start(true);
+  const calls = [];
+  chrome.debugger = {
+    async attach(target) { assert.equal(target.tabId, tab.id); calls.push('attach'); },
+    async sendCommand(target, command, point) {
+      assert.equal(command, 'Input.dispatchMouseEvent');
+      calls.push(point.type);
+    },
+    async detach() { calls.push('detach'); }
+  };
+  const sender = { tab, frameId: 0, url: tab.url, documentId: 'doc' };
+  const request = { ...sent[0], type: 'clickInput', stage: 'before' };
+  chrome.tabs.sendMessage = async (id, msg, options) => {
+    assert.equal(options.documentId, sender.documentId);
+    return { x: 120, y: 20 };
+  };
+  assert.equal(await api.handle(request, { ...sender, frameId: 1 }), false);
+  assert.equal(await api.handle(request, { ...sender, url: 'https://example.org/' }), false);
+  assert.equal(calls.length, 0);
+  assert.equal(await api.handle(request, sender), true);
+  assert.deepEqual(calls, ['attach', 'mousePressed', 'mouseReleased', 'detach']);
+  await commit();
+  assert.equal(await api.handle(request, sender), false);
+  chrome.tabs.sendMessage = async () => null;
+  assert.equal(await api.handle({ ...request, stage: 'postSend' }, sender), false);
+  assert.deepEqual(calls.slice(4), ['attach', 'detach']);
+});
+
+test('enhanced wake defaults on and respects explicit opt-out', async () => {
+  for (const value of [undefined, false]) {
+    const { start, sent } = setup();
+    await start(value);
+    assert.equal(sent[0].enhanced, value !== false);
+  }
 });

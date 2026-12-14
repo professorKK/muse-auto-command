@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const defaults = {
   retryCount: 0, issueAt: 0, lastIssue: '', options: null, repliesExpanded: false, avoidRepeat: true, lastSubmitted: '',
   interval: 120, text: '抖音自动回复', running: false, lastAt: 0, nextAt: 0, lastResult: '--',
-  random: true, keepAlive: true, activate: false, warning: false
+  random: true, keepAlive: true, enhanced: true, activate: false, warning: false
 };
 let state = { ...defaults };
 const presets = [
@@ -111,7 +111,7 @@ async function load() {
     field.value = saved?.text ?? (i === 0 && match < 0 ? previous : presets[i]);
     check.checked = saved?.enabled ?? (i === Math.max(0, match));
   });
-  for (const key of ['random', 'activate', 'keepAlive', 'avoidRepeat']) $(key).checked = state[key];
+  for (const key of ['random', 'enhanced', 'activate', 'keepAlive', 'avoidRepeat']) $(key).checked = state[key];
   updateEditor();
 }
 load();
@@ -125,7 +125,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 function sendCommand(type) {
   return chrome.runtime.sendMessage({
     type, interval: $('interval').value, options: readOptions(), avoidRepeat: $('avoidRepeat').checked,
-    random: $('random').checked, activate: $('activate').checked
+    random: $('random').checked, enhanced: $('enhanced').checked, activate: $('activate').checked
   });
 }
 $('start').onclick = () => sendCommand('start');
@@ -141,7 +141,7 @@ $('selectAll').onclick = () => {
   for (const { check } of rows) check.checked = enable;
   saveEditor();
 };
-for (const key of ['random', 'activate', 'interval', 'avoidRepeat']) {
+for (const key of ['random', 'enhanced', 'activate', 'interval', 'avoidRepeat']) {
   $(key).onchange = saveEditor;
 }
 for (const { check, field } of rows) {
