@@ -1,6 +1,6 @@
 const $ = id => document.getElementById(id);
 const defaults = {
-  retryCount: 0, issueAt: 0, lastIssue: '', options: null, repliesExpanded: false, avoidRepeat: true, lastSubmitted: '',
+  diagnostics: [], retryCount: 0, issueAt: 0, lastIssue: '', options: null, repliesExpanded: false, avoidRepeat: true, lastSubmitted: '',
   interval: 120, text: '抖音自动回复', running: false, lastAt: 0, nextAt: 0, lastResult: '--',
   random: true, keepAlive: true, enhanced: true, activate: false, warning: false
 };
@@ -43,7 +43,51 @@ function updateEditor() {
   render();
 }
 function fmt(ts) { return ts ? new Date(ts).toLocaleTimeString('zh-CN', { hour12: false }) : '--'; }
+function formatIssue(item) {
+  const date = new Date(item.time).toLocaleString('zh-CN', { hour12: false });
+  return [date + '  ' + item.code + '  ' + item.stage, item.reason,
+    item.raw && '浏览器信息：' + item.raw,
+    '重试 ' + item.retries + ' 次' + (item.action ? ' · ' + item.action : ''),
+    item.outcome && '结果：' + item.outcome].filter(Boolean).join('\n');
+}
+
+let shownLog, shownWarning;
+function renderLog() {
+  const log = state.diagnostics || [];
+  if (shownLog === log && shownWarning === state.warning) return;
+  const box = $('diagnosis');
+  const latest = log[0];
+  box.hidden = !latest;
+  if (latest) {
+    const paused = state.warning && latest.outcome === '已暂停';
+    if (paused && !shownWarning) box.open = true;
+    box.dataset.alert = String(paused);
+    const label = paused ? '暂停原因' : latest.outcome ? '最近异常' : '正在处理';
+    $('logSummary').textContent = label + ' · ' + latest.code + ' ' + latest.reason + '（' + log.length + '）';
+    $('log').replaceChildren(...log.map(item => {
+      const line = document.createElement('p');
+      line.textContent = formatIssue(item);
+      return line;
+    }));
+  } else box.open = false;
+  shownLog = log;
+  shownWarning = state.warning;
+  $('logFeedback').textContent = '';
+}
+
+$('copyLog').onclick = async () => {
+  const version = chrome.runtime.getManifest().version;
+  try {
+    await navigator.clipboard.writeText(['Muse v' + version, ...state.diagnostics.map(formatIssue)].join('\n\n'));
+    $('logFeedback').textContent = '已复制';
+  } catch {
+    $('logFeedback').textContent = '请手动选择复制';
+  }
+};
+$('clearLog').onclick = () => chrome.runtime.sendMessage({ type: 'clearDiagnostics' });
+
 function render() {
+  renderLog();
   $('lastAt').textContent = fmt(state.lastAt);
   $('lastSubmitted').textContent = state.lastSubmitted || '--';
   $('lastSubmitted').title = state.lastSubmitted || '';

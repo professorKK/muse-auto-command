@@ -110,12 +110,19 @@ footer{margin:6px 2px 0;gap:10px;height:52px}
 }
 #sites .protected{color:#087044}
 #sites .warning{color:#ab5100}
+#diagnosis{border-top:1px solid var(--line);margin-top:5px;padding-top:6px;color:#8c5100;font-size:12px}
+#diagnosis summary{cursor:pointer;line-height:19px;font-weight:600;overflow-wrap:anywhere}
+#diagnosis[data-alert=true] summary{color:#a83819}
+#log{overflow:auto;max-height:166px;color:#354661;white-space:pre-wrap;overflow-wrap:anywhere;line-height:18px}
+#log p{padding:7px 0;border-bottom:1px solid var(--line)}
+#diagnosis button{color:#125fac;padding:7px 6px 3px 0;margin-right:10px;font-size:12px}
+#diagnosis #clearLog{color:#994320}
 </style>
 </head><body><div class="wrap">
 <header>
   <img class="logo" src="icons/128.png" alt="">
   <h1 id="title">Muse 自动下命令</h1>
-  <span class="version">v15.8</span>
+  <span class="version">v15.9</span>
   <button id="settingsButton" aria-label="设置" aria-controls="settingsPage" aria-expanded="false">
     <svg id="gear" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
       <path d="M9.4 4.1 10 2h4l.6 2.1 2 .95 2.2-.6 2 3.5-1.55 1.6.2 2.45-.2 2.45 1.55 1.6-2 3.5-2.2-.6-2 .95L14 22h-4l-.6-2.1-2-.95-2.2.6-2-3.5 1.55-1.6L4.55 12l.2-2.45-1.55-1.6 2-3.5 2.2.6Z"/>
@@ -152,6 +159,12 @@ footer{margin:6px 2px 0;gap:10px;height:52px}
     <div class="line">下次执行<span id="nextAt">--</span></div>
     <div class="line">上次提交<span id="lastSubmitted">--</span></div>
     <div class="line">上次结果<span id="lastResult">--</span></div>
+    <details id="diagnosis" hidden>
+      <summary id="logSummary"></summary>
+      <div id="log"></div>
+      <button id="copyLog">复制诊断信息</button><button id="clearLog">清空记录</button>
+      <span id="logFeedback" role="status"></span>
+    </details>
   </section>
 </main>
 <footer>

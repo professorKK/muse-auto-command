@@ -140,3 +140,19 @@ test('enhanced wake defaults on and respects explicit opt-out', async () => {
     assert.equal(sent[0].enhanced, value !== false);
   }
 });
+
+test('diagnostics cap history, redact URLs, persist after fallback and clear', async () => {
+  const { state, api, sent, start, tab, commit } = setup();
+  await start();
+  const msg = { ...sent[0], type: 'diagnostic' };
+  for (let i = 0; i < 33; i++) {
+    await api.handle({ ...msg, issue: { code: 'E01', stage: String(i), raw: 'error https://muse.ai/chat/123' } }, { tab });
+  }
+  assert.equal(state.diagnostics.length, 30);
+  assert.equal(state.diagnostics[0].raw, 'error [网址]');
+  await commit();
+  await api.complete(sent[0].roundId, { submitted: true, degraded: true });
+  assert.match(state.diagnostics[0].outcome, /兜底/);
+  await api.handle({ type: 'clearDiagnostics' }, {});
+  assert.equal(state.diagnostics.length, 0);
+});
