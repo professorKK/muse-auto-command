@@ -1,6 +1,6 @@
 ; 界面负责收集选项和显示状态。定时与输入流程由 Scheduler 管理。
 class MainView {
-    static Version := "1.0.1"
+    static Version := "1.0.2"
 
     __New(options) {
         win := Gui(, "Muse 自动回复 · Plan B  v" MainView.Version)
@@ -23,7 +23,7 @@ class MainView {
         this.avoid := win.AddCheckbox("x+4 yp w125 Checked" options.avoid, "避免连续重复")
         this.recordBtn := win.AddButton("xm y+10 w185 h30", "5 秒后记录输入框坐标")
         this.coords := win.AddText("x+10 yp+5 w215")
-        this.progress := win.AddProgress("xm y+10 w410 h7 c1677E8", 0)
+        this.progress := win.AddProgress("xm y+10 w410 h10 c1677E8", 0)
         this.timing := win.AddText("xm y+8 w410", "尚未运行")
         this.history := win.AddText("xm y+5 w410", "上次输入  " options.last)
         this.status := win.AddText("xm y+5 w410 h40 c155189", "固定坐标单击 → 输入文字 → 回车。请保持输入框无遮挡。")
