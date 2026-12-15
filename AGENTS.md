@@ -2,40 +2,24 @@
 
 ## Target Environment
 
-Assume Muse and Douyin run continuously in Chrome on a local laptop with two CPU cores and 4 GB of RAM. It stays plugged in with system sleep disabled. Cloud desktops are currently out of scope. Prioritize low memory and CPU use. Prefer event-driven checks and site-specific tab protection. Keep Chrome Memory Saver available for unrelated tabs.
+Plan B runs on a plugged-in Windows laptop with two CPU cores and 4 GB of RAM. Keep the AutoHotkey v2 application lightweight. Preserve the single launch entry and fixed screen-coordinate workflow. Avoid browser dependencies and idle polling.
 
 ## Project Structure
 
-This Chrome Manifest V3 extension runs directly from the repository root.
+- `启动.bat` locates AutoHotkey and launches `src/Main.ahk`.
+- `src/View.ahk` owns GUI controls. `src/Scheduler.ahk` coordinates recording, execution, and cancellation.
+- `src/Rules.ahk` handles text selection and timing calculations without GUI dependencies.
+- `src/Actions.ahk` isolates desktop input. `src/Settings.ahk` manages local preferences and migration.
+- `tests/Check.ahk` runs offline with simulated actions. `docs/` contains the classroom guide and change history.
 
-- `manifest.json` declares permissions, entry points, and icons from `icons/`.
-- `background.js` schedules sends, persists task state, and manages tab protection. `keepalive.js` identifies protected Muse and Douyin sites.
-- `content.js` runs on Muse pages. It checks the conversation and draft, fills the input, and reports submission results.
-- `popup.html` and `popup.js` define the settings and task status UI.
-- `tests/` contains Node.js tests for scheduling and page interactions.
+## Development and Testing
 
-## Local Development and Checks
+No build is required. From PowerShell run `.\启动.bat --check` for syntax validation and the test suite. Add deterministic tests for selection and timing rules. Verify that stopping a task invalidates pending input. Keep test settings separate from personal settings.
 
-No build or package installation is required. In Chrome, open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the directory containing `manifest.json`. After edits, reload the extension and refresh open Muse tabs.
+For manual testing, record a point inside a blank Notepad document. Verify a single click, one text insertion and one Enter per round. Press Esc during the delay to verify cancellation. Starting a task triggers immediate input.
 
-Run these commands from the repository root with Node.js 24:
+## Style and Releases
 
-- `node --test` runs the full suite.
-- `node --test tests/scheduler.test.js` isolates scheduling behavior.
-- `node --check content.js` checks syntax without executing browser code. Repeat for each changed script.
+Every change to Plan B requires a version increment, including small UI fixes. Update MainView.Version in src/View.ahk and prepend a matching heading in docs/CHANGELOG.md using the format “## Plan B vX.Y.Z - YYYY-MM-DD”. Increment the patch number for fixes, the minor number for features, and the major number for incompatible changes. Run the self-check before delivery. Keep the program name and version in the native title bar only.
 
-## Coding Style
-
-Use two-space indentation, single-quoted JavaScript strings, semicolons, and camelCase names. Prefer `const` and use `let` for reassignment. Keep user-facing messages in Chinese. Follow the surrounding code style. The repository has no configured formatter or linter.
-
-## Testing Guidelines
-
-Name tests `tests/<feature>.test.js`. Use `node:test`, `node:assert/strict`, and `node:vm` with simulated Chrome APIs and DOM elements. No coverage threshold is configured.
-
-For scheduling changes, verify that refresh preserves the deadline, duplicate wakeups send once, and stopping rejects stale requests. For submission changes, cover existing drafts and uncertain click results. Use a dedicated test conversation for manual checks. Clicking **开始** immediately attempts a real send.
-
-## Commits and Pull Requests
-
-History uses concise Chinese summaries. Follow the release commit pattern, for example `v15.7 修复网页刷新导致定时任务暂停的问题`. For releases, synchronize the version in `manifest.json`, `popup.html`, and `安装说明.txt`. Prepend a `## vX.Y - YYYY-MM-DD` entry to `CHANGELOG.md`.
-
-In pull requests, describe the behavior change, link relevant issues, and report automated and manual checks separately. Include screenshots for popup changes and explain any new permissions.
+Use four-space indentation, descriptive names, and Chinese UI messages. Resolve files relative to the script directory. Keep personal settings and generated data in the ignored `.local/` directory. Update README.md and the classroom guide for workflow changes. Prepend dated entries to docs/CHANGELOG.md. Use concise Chinese commit summaries. Document automated and manual checks in pull requests.
